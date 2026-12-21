@@ -1,6 +1,13 @@
 <h1 align="center">Browser Agent</h1>
 <p align="center"><strong>Give Chromium a task. Watch the agent work through it.</strong></p>
 <p align="center">A Python browser-automation project built with Playwright and the Anthropic Messages API.</p>
+<p align="center">
+  <a href="#quick-start"><img alt="Python 3.13" src="https://img.shields.io/badge/Python-3.13-355871?style=flat-square&amp;logo=python&amp;logoColor=white"></a>
+  <a href="#how-it-works"><img alt="Playwright · Chromium" src="https://img.shields.io/badge/Playwright-Chromium-2E6049?style=flat-square"></a>
+  <a href="#at-a-glance"><img alt="Text and vision modes" src="https://img.shields.io/badge/Modes-Text%20%2B%20Vision-78502F?style=flat-square"></a>
+  <a href="#configuration"><img alt="Anthropic Messages API" src="https://img.shields.io/badge/API-Anthropic%20Messages-724645?style=flat-square"></a>
+  <a href="LICENSE"><img alt="MIT license" src="https://img.shields.io/badge/License-MIT-424B57?style=flat-square"></a>
+</p>
 <p align="center"><a href="#quick-start">Quick start</a> · <a href="#how-it-works">How it works</a> · <a href="#configuration">Configuration</a> · <a href="#tests">Tests</a></p>
 
 ---
