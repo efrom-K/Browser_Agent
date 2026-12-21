@@ -1,240 +1,112 @@
-# Browser Agent
+<h1 align="center">Browser Agent</h1>
+<p align="center"><strong>Give Chromium a task. Watch the agent work through it.</strong></p>
+<p align="center">A Python browser-automation project built with Playwright and the Anthropic Messages API.</p>
+<p align="center"><a href="#quick-start">Quick start</a> · <a href="#how-it-works">How it works</a> · <a href="#configuration">Configuration</a> · <a href="#tests">Tests</a></p>
 
-Автономный AI-агент, который управляет настоящим браузером (Playwright +
-Chromium) и решает многошаговые задачи на произвольных сайтах: ищет
-информацию, заполняет формы, кликает по элементам, читает контент страниц и
-принимает решения о следующем шаге - так же, как это делал бы человек.
+---
 
-Агент работает с любым LLM-провайдером, совместимым с Anthropic Messages
-API (Claude, OpenRouter, z.ai GLM и т.д.) - смена провайдера сводится к
-правке `.env`, без изменений кода.
+Browser Agent turns a plain-English task into a sequence of actions in a visible Chromium window. Instead of relying on selectors written for one site, it assigns short-lived numbers to the controls it can see. The model picks an action, Playwright performs it, and the agent observes the updated page before deciding what to do next. The terminal prints the action and its result so you can follow the run.
 
-## Возможности
+## At a glance
 
-- **Восприятие страницы без хардкода селекторов.** На каждом шаге в страницу
-  инжектируется JS, который сканирует живой DOM, находит интерактивные
-  элементы (ссылки, кнопки, поля ввода, select, contenteditable и т.д.) и
-  присваивает им числовые ID. Агент ссылается на элементы только по этим ID.
-- **Vision и text-only режимы.** В vision-режиме агент дополнительно получает
-  скриншот с подписанными ID элементов. В text-only режиме (по умолчанию)
-  решения принимаются только по текстовому списку элементов - это быстрее и
-  дешевле, и хорошо работает с моделями без поддержки изображений.
-- **Чтение текста страницы.** Отдельный инструмент `read_page_text` достаёт
-  видимый текст страницы (или конкретного элемента) - для чтения описаний
-  вакансий, статей, резюме и т.п., которые не входят в список интерактивных
-  элементов.
-- **Поддержка нескольких вкладок.** Если клик открывает новую вкладку, агент
-  автоматически переключается на неё и может вернуться обратно через
-  `close_tab`.
-- **Цикл "восприятие -> решение -> действие".** На каждом шаге агент видит
-  актуальное состояние страницы, выбирает один инструмент и действие,
-  выполняет его и снова оценивает результат - без жёсткого плана,
-  составленного заранее.
-- **Рабочие заметки (scratchpad).** Инструмент `update_notes` позволяет
-  агенту вести короткую "память" (план, прогресс, найденные факты), которая
-  не вырезается при сжатии контекста на длинных задачах.
-- **Управление контекстом.** Старые наблюдения (описание страницы +
-  скриншот) автоматически сворачиваются, оставляя только последние N -
-  рассуждения и действия агента при этом сохраняются полностью.
-- **Устойчивость к зависаниям LLM.** Вызовы провайдера ограничены таймаутом
-  с автоматическими повторами.
-- **`ask_user` / `finish_task`.** Агент может приостановиться и задать вопрос
-  пользователю (например, при реальной стене логина или необходимости
-  принять решение, которое явно оставлено пользователю) или завершить задачу
-  с итоговым summary.
+| Capability | What it does |
+| --- | --- |
+| **Live page inspection** | Lists visible links, buttons, and fields by number. Numbers are assigned again after each observation. |
+| **Text by default, vision when needed** | Uses the page’s structured text by default. Vision mode adds an annotated screenshot for models that accept images. |
+| **Real browser interactions** | Uses Playwright for input, scrolling, and navigation, and follows newly opened tabs. |
+| **Provider configuration** | Choose Anthropic, OpenRouter, or z.ai through environment variables. No source edits required. |
+| **Traceable runs** | Prints tool calls and results, keeps working notes, and stops at a configured step limit. The agent can also ask a question in the terminal. |
 
-## Архитектура
+### Try a read-only task
 
-```
-                      ┌─────────────────────────┐
-                      │        AgentLoop         │
-                      │   (perceive→decide→act)  │
-                      └────────────┬─────────────┘
-                                    │
-        ┌───────────────┬──────────┼───────────────┬────────────────┐
-        ▼                ▼          ▼               ▼                ▼
- BrowserController  perception.py  LLMClient   tools/dispatcher  tools/schema
- (Playwright,       (set-of-marks   (Anthropic   (execute_tool ->  (TOOLS:
-  context manager)   DOM scan +     Messages API  click/type_text/  navigate,
-                      screenshot)    + timeout/    scroll/...)       click,
-                                     retry)                          type_text,
-                                                                      scroll,
-                                                                      press_key,
-                                                                      go_back,
-                                                                      read_page_text,
-                                                                      close_tab,
-                                                                      update_notes,
-                                                                      ask_user,
-                                                                      finish_task)
+```text
+Open https://example.com, report the page title and its main heading,
+then stop. Do not click links or submit anything.
 ```
 
-### Перечень компонентов
+## Quick start
 
-- **`agent/browser/controller.py`** - `BrowserController` владеет жизненным
-  циклом Playwright (браузер/контекст/страница), используется как async
-  context manager. Поддерживает обычный запуск и постоянный профиль
-  (`user_data_dir`) для сохранения сессий между запусками.
-- **`agent/browser/perception.py` + `perception.js`** - "set-of-marks"
-  восприятие: инжектирует JS, сканирует живой DOM, находит интерактивные
-  элементы, присваивает им числовые ID, рисует на скриншоте красные рамки с
-  номерами и возвращает `PageState` (url, title, список `ElementInfo`,
-  скриншот). ID элементов валидны только до следующего изменения страницы -
-  пересканирование происходит после каждого действия.
-- **`agent/browser/actions.py`** - выполняет действия (click, type_text,
-  scroll, press_key) над элементами по числовому ID через
-  `window.__agentElements`. Использует настоящие события мыши/клавиатуры (а
-  не `element.click()`/`.value =`), чтобы JS-обработчики страницы срабатывали
-  как обычно.
-- **`agent/core/observation.py`** - превращает `PageState` в content blocks
-  для LLM: текстовое описание видимых элементов и, опционально, скриншот.
-- **`agent/core/prompts.py`** - `build_system_prompt(vision)` собирает
-  системный промпт: одно действие за ход, без жёсткого плана наперёд,
-  переоценка состояния после каждого шага, правила автономности (не
-  спрашивать пользователя то, что можно прочитать на странице самому,
-  расширять слишком узкие фильтры локации, проверять результат деструктивных
-  действий и т.д.).
-- **`agent/core/llm_client.py`** - тонкая async-обёртка над
-  `anthropic.Anthropic().messages.create` с таймаутом и повторами при
-  зависании провайдера. Работает с любым Anthropic-Messages-API-совместимым
-  провайдером через `base_url`.
-- **`agent/core/context.py`** - `trim_history()`: управление контекстом.
-  Оставляет в полном виде только последние `CONTEXT_KEEP_LAST` наблюдений
-  (описание страницы + скриншот); более старые заменяются короткой
-  заглушкой. Сообщения агента (рассуждения и действия) не обрезаются никогда.
-- **`agent/core/loop.py`** - `AgentLoop.run(task, on_step=...)`: основной
-  цикл. Обрабатывает вызовы инструментов, `ask_user` (приостановка до ответа
-  через injectable async callback), `finish_task` (возвращает
-  `AgentResult`), `update_notes` и `MAX_STEPS`. `on_step(StepEvent)`
-  вызывается после каждого шага для UI/логирования.
-- **`agent/tools/schema.py`** - `TOOLS`: фиксированный, независимый от
-  задачи набор инструментов, доступных LLM (navigate, click, type_text,
-  scroll, press_key, go_back, read_page_text, close_tab, update_notes,
-  ask_user, finish_task).
-- **`agent/tools/dispatcher.py`** - `execute_tool()` сопоставляет вызов
-  инструмента с реализацией в `agent/browser/actions.py` и возвращает
-  `ToolResult` (текст результата + флаги `finished`/`success`/
-  `ask_user_question`/`new_page`). Перехватывает `ElementNotFoundError` и
-  ошибки Playwright, чтобы одно неудачное действие не приводило к падению
-  всего цикла.
-- **`agent/config.py`** - загружает `.env` и определяет провайдера LLM,
-  `VISION_ENABLED`, `MAX_STEPS`, `CONTEXT_KEEP_LAST`, `LLM_TIMEOUT`.
-
-### Цикл работы агента
-
-1. `BrowserController` открывает/обновляет страницу.
-2. `perception.capture_state` сканирует DOM и (опционально) делает скриншот
-   с подписанными элементами.
-3. `observation.build_observation` превращает это в content blocks для LLM.
-4. `LLMClient.step` отправляет системный промпт + историю + наблюдение и
-   получает один вызов инструмента.
-5. `tools/dispatcher.execute_tool` выполняет действие в браузере.
-6. Результат добавляется в историю, `context.trim_history` подрезает старые
-   наблюдения, и цикл повторяется - пока агент не вызовет `finish_task`,
-   `ask_user`, либо не будет достигнут `MAX_STEPS`.
-
-## Установка (Windows, PowerShell)
-
-Требуется **Python 3.13** (Python 3.14 пока несовместим с зависимостью
-Playwright `greenlet`).
+The commands below use **Python 3.13** and PowerShell on Windows. The browser runs in a visible window, so use a desktop session.
 
 ```powershell
+git clone https://github.com/efrom-K/Browser_Agent.git
+cd Browser_Agent
 py -3.13 -m venv .venv
-.venv\Scripts\Activate.ps1
-pip install -r requirements-dev.txt
-playwright install chromium
+.\.venv\Scripts\python.exe -m pip install -r requirements-dev.txt
+.\.venv\Scripts\python.exe -m playwright install chromium
 ```
 
-## Конфигурация
+**Check the browser first.** No model API key is needed for either of these commands:
 
-Скопируйте `.env.example` в `.env` и заполните ключи:
+```powershell
+.\.venv\Scripts\python.exe scripts/healthcheck.py
+.\.venv\Scripts\python.exe scripts/demo_perception.py
+```
+
+The first saves `runs/healthcheck.png`. The second prints the detected controls and saves `runs/demo_perception.png` with numbered overlays.
+
+**Run the agent.** Copy the example configuration, fill in one provider’s credentials in `.env`, and start the interactive CLI:
 
 ```powershell
 Copy-Item .env.example .env
+.\.venv\Scripts\python.exe scripts/run_agent.py
 ```
 
-Провайдер LLM выбирается автоматически по тому, какой ключ задан (приоритет
-сверху вниз):
+Enter a task at `Task>`. Type `exit` or press Ctrl+C to quit. The CLI uses a persistent `.agent_profile/` directory, separate from your regular browser profile.
 
-| Переменные | Провайдер |
-| --- | --- |
-| `ANTHROPIC_API_KEY`, `ANTHROPIC_MODEL` | Прямой доступ к Anthropic API |
-| `OPENROUTER_API_KEY`, `OPENROUTER_MODEL` | OpenRouter (любая модель через Anthropic-совместимый эндпоинт) |
-| `ZAI_API_KEY`, `ZAI_BASE_URL`, `ZAI_MODEL` | z.ai (бесплатные модели GLM) |
+## How it works
 
-Дополнительные переменные:
+```mermaid
+flowchart LR
+    A["Observe the page"] --> B["Choose one action"]
+    B --> C["Run it in Chromium"]
+    C --> A
+    B --> D["Return a result or ask a question"]
+```
 
-- `AGENT_VISION=true` - включить отправку скриншотов модели (для
-  vision-моделей, например Claude).
-- `AGENT_MAX_STEPS` - лимит шагов на задачу (по умолчанию 50).
-- `AGENT_CONTEXT_KEEP_LAST` - сколько последних наблюдений хранить в полном
-  виде (по умолчанию 3).
-- `AGENT_LLM_TIMEOUT` - таймаут одного вызова LLM в секундах (по умолчанию
-  60).
+- **Observe:** [Page perception](agent/browser/perception.py) numbers interactive elements and can draw those numbers on a screenshot. [Observation formatting](agent/core/observation.py) prepares what the model sees.
+- **Decide:** The [agent loop](agent/core/loop.py) calls the configured model with a fixed set of browser tools. [Context trimming](agent/core/context.py) replaces older page observations with placeholders to keep long runs smaller.
+- **Act:** The [tool dispatcher](agent/tools/dispatcher.py) invokes browser actions. [LLM requests](agent/core/llm_client.py) have a timeout and retry on timeout.
 
-**`.env` не коммитится** (см. `.gitignore`) - храните в нём только свои
-реальные ключи, а в `.env.example` оставляйте плейсхолдеры/комментарии.
+## Configuration
 
-## Запуск
+Set one provider key. If several are set, the first match in this table wins:
 
-### Интерактивный агент
+| Priority | Provider | API key | Model | Optional base URL |
+| --- | --- | --- | --- | --- |
+| 1 | Anthropic | `ANTHROPIC_API_KEY` | `ANTHROPIC_MODEL` | `ANTHROPIC_BASE_URL` |
+| 2 | OpenRouter | `OPENROUTER_API_KEY` | `OPENROUTER_MODEL` | `OPENROUTER_BASE_URL` |
+| 3 | z.ai | `ZAI_API_KEY` | `ZAI_MODEL` | `ZAI_BASE_URL` |
+
+| Setting | Default | Purpose |
+| --- | --- | --- |
+| `AGENT_VISION` | `false` | Set to `true` to send annotated screenshots to a vision-capable model. |
+| `AGENT_MAX_STEPS` | `50` | Maximum steps per task. |
+| `AGENT_CONTEXT_KEEP_LAST` | `3` | Recent page observations to keep in full. |
+| `AGENT_LLM_TIMEOUT` | `60` | Model request timeout in seconds. |
+
+See [`.env.example`](.env.example) for a template and [`agent/config.py`](agent/config.py) for the actual defaults.
+
+## Use with care
+
+Start with read-only tasks and a fresh profile. The agent sends page observations to the configured provider, including screenshots when vision is on. The CLI prints tool inputs and results, and the persistent browser profile can retain session cookies. Keep `.env`, `.agent_profile/`, and generated output out of source control and away from shared logs.
+
+Use only pages and accounts you are authorized to work with. Don’t assume there is a separate confirmation screen for consequential actions; keep those actions manual.
+
+## Tests
 
 ```powershell
-python scripts/run_agent.py
+.\.venv\Scripts\python.exe -m pytest
 ```
 
-Откроется видимое окно Chromium с постоянным профилем `.agent_profile/`
-(сессии/логины сохраняются между запусками) и приглашение `Task>` в
-терминале - вводите задачи на естественном языке.
-
-### Stage 0: проверка окружения
+To run the local page-perception fixtures without a provider key:
 
 ```powershell
-python scripts/healthcheck.py
+.\.venv\Scripts\python.exe -m pytest tests/integration/test_perception.py
 ```
 
-Должно открыться видимое окно Chromium с example.com, и в
-`runs/healthcheck.png` появится скриншот.
+Model-backed tests are skipped if no provider API key is configured.
 
-### Демонстрация восприятия страницы
+## License
 
-```powershell
-python scripts/demo_perception.py
-```
-
-## Тесты
-
-```powershell
-pytest
-```
-
-Запустить один файл/тест:
-
-```powershell
-pytest tests/integration/test_perception.py
-pytest tests/integration/test_llm_step.py::test_agent_picks_search_input_for_search_task
-```
-
-Тесты, обращающиеся к LLM API, автоматически пропускаются, если не настроен
-ключ (`requires_api_key` в `tests/integration/test_llm_step.py`, проверяет
-`config.LLM_API_KEY`). `pytest.ini` устанавливает `asyncio_mode = auto`,
-поэтому асинхронные тесты не требуют `@pytest.mark.asyncio`.
-
-## Безопасность и автономность
-
-Системный промпт (`agent/core/prompts.py`) явно разрешает агенту выполнять
-действия, описанные в задаче (отклики на вакансии, оформление заказов,
-удаление писем), не переспрашивая на каждом шаге. `ask_user` вызывается
-только при реальной нехватке информации, стене логина/капче или на шаге,
-который пользователь явно попросил остановить (например, перед оплатой).
-
-Учитывайте это при формулировке задач: если какой-то шаг должен требовать
-подтверждения (например, финальное подтверждение оплаты), укажите это явно
-в тексте задачи.
-
-## Автор
-
-[efrom-K](https://github.com/efrom-K) - [Browser_Agent](https://github.com/efrom-K/Browser_Agent)
-
-## Лицензия
-
-[MIT](LICENSE)
+[MIT](LICENSE) · Built by [efrom-K](https://github.com/efrom-K).
